@@ -157,7 +157,7 @@ export class GroupQueue {
       const filename = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}.json`;
       const filepath = path.join(inputDir, filename);
       const tempPath = `${filepath}.tmp`;
-      fs.writeFileSync(tempPath, JSON.stringify({ type: 'message', text }));
+      fs.writeFileSync(tempPath, JSON.stringify({ type: 'message', text }), { mode: 0o666 });
       fs.renameSync(tempPath, filepath);
       return true;
     } catch {
@@ -318,22 +318,32 @@ export class GroupQueue {
     }
   }
 
-  async shutdown(_gracePeriodMs: number): Promise<void> {
+  async shutdown(gracePeriodMs: number): Promise<void> {
     this.shuttingDown = true;
 
-    // Count active containers but don't kill them — they'll finish on their own
-    // via idle timeout or container timeout. The --rm flag cleans them up on exit.
-    // This prevents WhatsApp reconnection restarts from killing working agents.
+    // Kill active containers so systemd can cleanly stop the service.
+    // The --rm flag on docker run ensures containers are removed after exit.
     const activeContainers: string[] = [];
-    for (const [jid, state] of this.groups) {
+    for (const [_jid, state] of this.groups) {
       if (state.process && !state.process.killed && state.containerName) {
         activeContainers.push(state.containerName);
+        state.process.kill('SIGTERM');
       }
     }
 
-    logger.info(
-      { activeCount: this.activeCount, detachedContainers: activeContainers },
-      'GroupQueue shutting down (containers detached, not killed)',
-    );
+    if (activeContainers.length > 0) {
+      logger.info(
+        { activeCount: this.activeCount, containers: activeContainers },
+        'Stopping active containers',
+      );
+
+      // Wait for containers to exit gracefully, then force kill
+      await new Promise((resolve) => setTimeout(resolve, Math.min(gracePeriodMs, 5000)));
+      for (const [_jid, state] of this.groups) {
+        if (state.process && !state.process.killed) {
+          state.process.kill('SIGKILL');
+        }
+      }
+    }
   }
 }

@@ -377,9 +377,10 @@ async function startMessageLoop(): Promise<void> {
               { chatJid, count: messagesToSend.length },
               'Piped messages to active container',
             );
-            lastAgentTimestamp[chatJid] =
-              messagesToSend[messagesToSend.length - 1].timestamp;
-            saveState();
+            // Do NOT advance lastAgentTimestamp here — the IPC message may never
+            // be read if the container exits before processing it. Only
+            // processGroupMessages should advance the cursor, so drainGroup
+            // will pick up any messages lost to a race.
             // Show typing indicator while the container processes the piped message
             channel.setTyping?.(chatJid, true)?.catch((err) =>
               logger.warn({ chatJid, err }, 'Failed to set typing indicator'),
